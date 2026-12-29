@@ -54,8 +54,8 @@
   - `schema.py` 定义规则结构与配置读写（新用户默认仅含基础分类名，规则与映射为空，个人关键词、银行卡及分类映射只写入用户数据）。
   - `engine.py` 实现分类兜底链：**手动指定 > 启用规则（按优先级降序） > 微信交易类型映射 > 支付宝平台分类映射**。
 - **`src/ai/`**（可选 AI 助手层，纯标准库 `urllib`，零额外依赖，不替代规则引擎）：
-  - `config.py`：`AIConfig`、`AI_PRESETS` 及 `data/ai_config.json` 独立读写（与 `custom_rules.json` 分离，避免导出规则泄露密钥）。
-  - `client.py`：OpenAI 兼容 Chat Completions 客户端（支持 OpenAI / Gemini 兼容 / DeepSeek / 本地 Ollama 免 Key、`response_format` 400 自动回退、错误脱敏与连接测试）。
+  - `config.py`：`AIConfig`（含 `provider`: `openai` / `anthropic`）、`AI_PRESETS`（Claude 原生 / OpenAI / DeepSeek / Gemini / OpenRouter / 通义千问 / Ollama / 自定义）及 `data/ai_config.json` 独立读写（与 `custom_rules.json` 分离，避免导出规则泄露密钥）。
+  - `client.py`：双协议客户端——OpenAI 兼容 `/chat/completions` 与 Anthropic 原生 `/v1/messages`（`x-api-key`、`anthropic-version: 2023-06-01`、顶层 `system` 字段与 `content` 文本块拼接）、`response_format` 400 自动回退、错误脱敏与连接测试。
   - `classifier.py`：仅筛选未被本地规则/平台映射/手动分类命中的支出，分批请求并严格校验 JSON 建议；提供 `promote_suggestion_to_rule` 一键提升为持久化本地规则。
   - `analyzer.py`：构建脱敏月度/区间聚合摘要（分类占比、Top 商家、异常大额/涨幅分类、疑似订阅与环比变化，剔除卡号/单号/账号），生成可读 Markdown 分析报告。
 - **`src/ui/`**：
@@ -140,4 +140,4 @@ uv pip install --python .venv312\Scripts\python.exe pyinstaller
 > 每次新增需求或修复问题后，请按以下格式在此追加记录：
 > - **YYYY-MM-DD · 需求/问题摘要**：说明背景与目标 → 改动文件列表 → 验证结果。
 
-- **2026-12-29 · 新增可选 OpenAI 兼容 AI 助手层**：在不替代确定性 `rules/engine.py` 的前提下，新增纯标准库 `src/ai/`（配置持久化到独立 `data/ai_config.json`、OpenAI 兼容 HTTP 客户端、仅对规则未匹配支出分批归类与一键提升为本地规则、脱敏月度聚合消费分析报告），并集成至导入预览弹窗、统计分析页与主窗口设置入口 → `src/ai/*`、`src/ui/ai_dialog.py`、`src/ui/import_preview.py`、`src/ui/stats_page.py`、`src/ui/main_window.py`、`src/ui/icons.py`、`tests/test_ai.py`、`.gitignore`、`README.md` → `tests/test_ledger.py` 与 `tests/test_ai.py` 全部通过，`build.ps1` 构建成功。
+- **2026-12-29 · 扩展 AI 助手原生 Anthropic/Claude 支持与线程安全清理**：在 `src/ai/` 增加 `openai` / `anthropic` 双协议支持（原生 `POST /v1/messages`、`x-api-key`、`anthropic-version: 2023-06-01`、顶层 `system` 提取与文本块解析），扩展 8 组快捷预设（Claude / OpenAI / DeepSeek / Gemini / OpenRouter / 通义千问 / Ollama / 自定义），强化带前缀/代码块的 JSON 容错解析，并完善 `AIWorker` 与 `StatsPage` 关闭清理 → `src/ai/config.py`、`src/ai/client.py`、`src/ai/classifier.py`、`src/ai/__init__.py`、`src/ui/ai_dialog.py`、`src/ui/import_preview.py`、`src/ui/stats_page.py`、`src/ui/main_window.py`、`tests/test_ai.py`、`README.md` → 单元测试与 `build.ps1` 构建验证通过。

@@ -31,7 +31,7 @@ from ..ai import (
 from ..models import Transaction, unique_key
 from ..rules.engine import RuleEngine
 from ..transfers import apply_transfers
-from .ai_dialog import AISettingsDialog, AIWorker
+from .ai_dialog import AISettingsDialog, AIWorker, detach_worker
 from .icons import icon
 from .rules_page import RulesPage
 from .table_page import TransactionModel, _COLS
@@ -349,12 +349,16 @@ class ImportPreview(QDialog):
         self.btn_ai_classify.setEnabled(False)
         self._set_ai_status(f"正在调用 AI 归类 {len(unmatched)} 笔未匹配支出（每批 {cfg.batch_size} 笔）…", COLOR_TEXT_DIM)
 
-        worker = AIWorker(lambda: classify_unmatched(self.transactions, self.engine, client), self)
+        worker = AIWorker(lambda: classify_unmatched(self.transactions, self.engine, client))
         worker.succeeded.connect(self._on_ai_classify_ok)
         worker.failed.connect(self._on_ai_classify_err)
-        worker.finished.connect(lambda: self.btn_ai_classify.setEnabled(True))
+        worker.finished.connect(self._on_ai_classify_done)
         self._ai_worker = worker
         worker.start()
+
+    def _on_ai_classify_done(self) -> None:
+        self._ai_worker = None
+        self.btn_ai_classify.setEnabled(True)
 
     def _on_ai_classify_ok(self, result: object) -> None:
         suggestions, warnings = result  # type: ignore[misc]
@@ -493,6 +497,6 @@ class ImportPreview(QDialog):
         return self.reclassify()
 
     def done(self, result: int) -> None:
-        if self._ai_worker is not None and self._ai_worker.isRunning():
-            self._ai_worker.wait(200)
+        detach_worker(self._ai_worker)
+        self._ai_worker = None
         super().done(result)

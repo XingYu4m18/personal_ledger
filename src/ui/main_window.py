@@ -273,6 +273,10 @@ class MainWindow(QMainWindow):
         from .ai_dialog import AISettingsDialog
         AISettingsDialog(self.ai_config_path, self).exec()
 
+    def closeEvent(self, event) -> None:
+        self.stats_page.shutdown_ai()
+        super().closeEvent(event)
+
     # ---- 导出 ----
     def _export(self) -> None:
         period_label = "全部时间" if not self.period else f"{self.period[0]} 至 {self.period[1]}"

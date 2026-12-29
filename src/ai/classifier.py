@@ -12,7 +12,7 @@ from ..rules.engine import RuleEngine
 from ..rules.schema import normalize_rule
 from .client import AIClient, AIError
 
-_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 _SANITIZE_DIGITS_RE = re.compile(r"(?:\*{2,}\d{2,}|\d{6,})")
 
 
@@ -62,7 +62,7 @@ def chunk_transactions(txns: list[Transaction], batch_size: int = 25) -> list[li
 
 def _strip_json_fences(raw_text: str) -> str:
     text = (raw_text or "").strip()
-    match = _CODE_FENCE_RE.match(text)
+    match = _CODE_FENCE_RE.search(text)
     if match:
         return match.group(1).strip()
     if text.startswith("```"):
@@ -70,6 +70,23 @@ def _strip_json_fences(raw_text: str) -> str:
         if len(lines) >= 2 and lines[-1].strip() == "```":
             return "\n".join(lines[1:-1]).strip()
     return text
+
+
+def _load_json_lenient(raw_text: str) -> Any:
+    """优先直接解析 JSON，支持从代码块或轻微前缀文字中提取 JSON 对象/数组。"""
+    cleaned = _strip_json_fences(raw_text)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            start = cleaned.find(open_ch)
+            end = cleaned.rfind(close_ch)
+            if start != -1 and end > start:
+                try:
+                    return json.loads(cleaned[start : end + 1])
+                except json.JSONDecodeError:
+                    continue
+        raise
 
 
 def _build_messages(batch: list[Transaction], categories: list[str]) -> list[dict[str, str]]:
@@ -110,9 +127,8 @@ def parse_classification_response(
     expected_ids: set[int],
 ) -> dict[int, AISuggestion]:
     """严格解析 AI 返回的分类 JSON，过滤非法 id 与虚构分类。"""
-    cleaned = _strip_json_fences(raw_text)
     try:
-        parsed = json.loads(cleaned)
+        parsed = _load_json_lenient(raw_text)
     except json.JSONDecodeError as err:
         raise AIError("AI 返回的分类结果不是合法 JSON，请更换模型或重试。") from err
 

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from ..models import Transaction
 from ..ai import AIClient, analyze_period, default_ai_config_path, is_configured, load_ai_config
-from .ai_dialog import AIAnalysisDialog, AIWorker
+from .ai_dialog import AIAnalysisDialog, AIWorker, detach_worker
 from .theme import (
     COLOR_CARD, COLOR_TEXT, COLOR_ACCENT, COLOR_RED, COLOR_GREEN, COLOR_TEXT_DIM,
 )
@@ -320,12 +320,24 @@ class StatsPage(QWidget):
         txns = list(self._txns)
         self.btn_ai_analysis.setEnabled(False)
         self._set_ai_status("正在汇总脱敏统计并生成分析报告…", COLOR_TEXT_DIM)
-        worker = AIWorker(lambda: analyze_period(txns, client, period), self)
+        worker = AIWorker(lambda: analyze_period(txns, client, period))
         worker.succeeded.connect(self._on_ai_analysis_ok)
         worker.failed.connect(self._on_ai_analysis_err)
-        worker.finished.connect(lambda: self.btn_ai_analysis.setEnabled(True))
+        worker.finished.connect(self._on_ai_analysis_done)
         self._ai_worker = worker
         worker.start()
+
+    def _on_ai_analysis_done(self) -> None:
+        self._ai_worker = None
+        self.btn_ai_analysis.setEnabled(True)
+
+    def shutdown_ai(self) -> None:
+        detach_worker(self._ai_worker)
+        self._ai_worker = None
+
+    def closeEvent(self, event) -> None:
+        self.shutdown_ai()
+        super().closeEvent(event)
 
     def _on_ai_analysis_ok(self, result: object) -> None:
         report, payload = result  # type: ignore[misc]

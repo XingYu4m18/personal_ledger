@@ -17,16 +17,21 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from src.ai import (
+    AI_PRESETS,
+    PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI,
     AIClient,
     AIConfig,
     AIError,
     AISuggestion,
     analyze_period,
+    anthropic_messages_url,
     build_monthly_summary_payload,
     build_rule_from_suggestion,
     chat_completions_url,
     chunk_transactions,
     classify_unmatched,
+    endpoint_url,
     filter_unmatched_expenses,
     is_configured,
     is_local_url,
@@ -206,6 +211,88 @@ class AIConfigAndClientTests(unittest.TestCase):
         local_cfg = AIConfig(enabled=True, base_url="http://localhost:11434/v1", api_key="", model="qwen2.5:7b")
         self.assertEqual(AIClient(local_cfg, opener=local_opener).chat([{"role": "user", "content": "hi"}]), "hello")
         self.assertNotIn("Authorization", local_headers)
+
+    def test_anthropic_url_inference_headers_payload_and_response(self) -> None:
+        self.assertEqual(anthropic_messages_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages")
+        self.assertEqual(anthropic_messages_url("https://api.anthropic.com/v1/"), "https://api.anthropic.com/v1/messages")
+        self.assertEqual(
+            anthropic_messages_url("https://gateway.example.com/v1/messages"),
+            "https://gateway.example.com/v1/messages",
+        )
+        self.assertEqual(anthropic_messages_url(""), "")
+
+        # Backward-compat loading infers anthropic from api.anthropic.com
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ai_config.json"
+            path.write_text(
+                json.dumps({"enabled": True, "base_url": "https://api.anthropic.com", "api_key": "sk-ant-demo", "model": "claude-sonnet-4-5"}),
+                encoding="utf-8",
+            )
+            loaded = load_ai_config(path)
+            self.assertEqual(loaded.provider, PROVIDER_ANTHROPIC)
+            self.assertEqual(endpoint_url(loaded), "https://api.anthropic.com/v1/messages")
+
+        # Anthropic requires API key even on localhost
+        local_ant = AIConfig(enabled=True, provider=PROVIDER_ANTHROPIC, base_url="http://localhost:8080", api_key="", model="claude")
+        self.assertFalse(is_configured(local_ant))
+
+        captured: list[tuple[str, dict, dict]] = []
+
+        def ant_opener(req, timeout=30):
+            captured.append((req.full_url, {k.lower(): v for k, v in req.headers.items()}, json.loads(req.data.decode("utf-8"))))
+            return _FakeResponse({
+                "content": [
+                    {"type": "text", "text": "好的，结果如下："},
+                    {"type": "text", "text": '```json\n{"items":[{"id":0,"category":"吃喝","confidence":0.9,"reason":"外卖"}]}\n```'},
+                ]
+            })
+
+        ant_cfg = AIConfig(
+            enabled=True,
+            provider=PROVIDER_ANTHROPIC,
+            base_url="https://api.anthropic.com",
+            api_key="sk-ant-secret-999",
+            model="claude-sonnet-4-5",
+        )
+        reply = AIClient(ant_cfg, opener=ant_opener).chat(
+            [
+                {"role": "system", "content": "System rule A"},
+                {"role": "system", "content": "System rule B"},
+                {"role": "user", "content": "classify"},
+            ],
+            temperature=0.1,
+            json_mode=True,
+        )
+        url, headers, body = captured[0]
+        self.assertEqual(url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(headers.get("x-api-key"), "sk-ant-secret-999")
+        self.assertEqual(headers.get("anthropic-version"), "2023-06-01")
+        self.assertNotIn("authorization", headers)
+        self.assertEqual(body["system"], "System rule A\n\nSystem rule B")
+        self.assertEqual(body["messages"], [{"role": "user", "content": "classify"}])
+        self.assertNotIn("response_format", body)
+        self.assertEqual(body["max_tokens"], 4096)
+
+        parsed = parse_classification_response(reply, ["吃喝", "购物"], {0})
+        self.assertEqual(parsed[0].category, "吃喝")
+        self.assertEqual(parsed[0].confidence, 0.9)
+
+        # HTTP 401 masks Anthropic secret
+        def ant_auth_err(req, timeout=30):
+            err_payload = json.dumps({"error": {"type": "authentication_error", "message": "bad key sk-ant-secret-999"}}).encode("utf-8")
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(err_payload))
+
+        with self.assertRaises(AIError) as ctx:
+            AIClient(ant_cfg, opener=ant_auth_err).chat([{"role": "user", "content": "hi"}])
+        self.assertIn("401", str(ctx.exception))
+        self.assertNotIn("sk-ant-secret-999", str(ctx.exception))
+
+        # Empty text blocks raise AIError
+        def ant_empty(req, timeout=30):
+            return _FakeResponse({"content": [{"type": "thinking", "thinking": "hmm"}]})
+
+        with self.assertRaises(AIError):
+            AIClient(ant_cfg, opener=ant_empty).chat([{"role": "user", "content": "hi"}])
 
 
 class AIClassifierAndPromotionTests(unittest.TestCase):
@@ -391,13 +478,31 @@ class AIUIIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "ai_config.json"
             dlg = AISettingsDialog(cfg_path)
+            preset_names = [label for label, *_ in AI_PRESETS]
+            for expected in ("Claude (Anthropic)", "OpenAI", "DeepSeek", "Gemini (Google)", "OpenRouter", "通义千问 (Qwen)", "Ollama (本地免 Key)", "自定义 (OpenAI 兼容)"):
+                self.assertIn(expected, preset_names)
+
+            # Switching to Claude preset fills native Anthropic protocol, base URL, and model
+            claude_idx = dlg.preset_combo.findText("Claude (Anthropic)")
+            dlg.preset_combo.setCurrentIndex(claude_idx)
+            self.assertEqual(dlg.provider_combo.currentData(), PROVIDER_ANTHROPIC)
+            self.assertEqual(dlg.base_url_edit.text(), "https://api.anthropic.com")
+            self.assertIn("claude", dlg.model_edit.text().lower())
+            self.assertIn("sk-ant-", dlg.api_key_edit.placeholderText())
+
+            # Switching to DeepSeek preset switches back to OpenAI-compatible protocol
+            ds_idx = dlg.preset_combo.findText("DeepSeek")
+            dlg.preset_combo.setCurrentIndex(ds_idx)
+            self.assertEqual(dlg.provider_combo.currentData(), PROVIDER_OPENAI)
+            self.assertEqual(dlg.base_url_edit.text(), "https://api.deepseek.com/v1")
+
             dlg.enabled_check.setChecked(True)
-            dlg.base_url_edit.setText("https://api.deepseek.com/v1")
             dlg.api_key_edit.setText("sk-ui-test")
             dlg.model_edit.setText("deepseek-chat")
             dlg._save()
             saved = load_ai_config(cfg_path)
             self.assertTrue(saved.enabled)
+            self.assertEqual(saved.provider, PROVIDER_OPENAI)
             self.assertEqual(saved.model, "deepseek-chat")
             self.assertEqual(saved.api_key, "sk-ui-test")
 
@@ -467,7 +572,15 @@ class AIUIIntegrationTests(unittest.TestCase):
             win.stats_page._run_ai_analysis()
             self.assertFalse(win.stats_page.ai_status.isHidden())
             self.assertIn("AI 设置", win.stats_page.ai_status.text())
+            # Teardown cleanly detaches any active worker
+            from src.ui.ai_dialog import AIWorker
+            import time
+            worker = AIWorker(lambda: time.sleep(0.05) or "done")
+            win.stats_page._ai_worker = worker
+            worker.start()
             win.close()
+            self.assertIsNone(win.stats_page._ai_worker)
+            worker.wait(500)
 
 
 if __name__ == "__main__":

@@ -13,12 +13,25 @@ from ..portable import program_directory
 
 AI_CONFIG_FILENAME = "ai_config.json"
 
-AI_PRESETS: list[tuple[str, str, str]] = [
-    ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    ("Google Gemini (OpenAI 兼容)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
-    ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-    ("Ollama (本地免 Key)", "http://localhost:11434/v1", "qwen2.5:7b"),
-    ("自定义 / OpenAI 兼容", "", ""),
+PROVIDER_OPENAI = "openai"
+PROVIDER_ANTHROPIC = "anthropic"
+VALID_PROVIDERS = (PROVIDER_OPENAI, PROVIDER_ANTHROPIC)
+
+PROVIDER_LABELS: list[tuple[str, str]] = [
+    ("OpenAI 兼容（/chat/completions）", PROVIDER_OPENAI),
+    ("Anthropic 原生（/v1/messages）", PROVIDER_ANTHROPIC),
+]
+
+# (展示名称, 协议, Base URL, 默认模型)
+AI_PRESETS: list[tuple[str, str, str, str]] = [
+    ("Claude (Anthropic)", PROVIDER_ANTHROPIC, "https://api.anthropic.com", "claude-sonnet-4-5"),
+    ("OpenAI", PROVIDER_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("DeepSeek", PROVIDER_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat"),
+    ("Gemini (Google)", PROVIDER_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    ("OpenRouter", PROVIDER_OPENAI, "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5"),
+    ("通义千问 (Qwen)", PROVIDER_OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    ("Ollama (本地免 Key)", PROVIDER_OPENAI, "http://localhost:11434/v1", "qwen2.5:7b"),
+    ("自定义 (OpenAI 兼容)", PROVIDER_OPENAI, "", ""),
 ]
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -47,11 +60,25 @@ def _clamp_int(value: object, default: int, low: int, high: int) -> int:
     return max(low, min(high, num))
 
 
+def _infer_provider(raw_provider: object, base_url: str) -> str:
+    text = str(raw_provider or "").strip().lower()
+    if text in VALID_PROVIDERS:
+        return text
+    try:
+        host = (urlparse(base_url.strip()).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host == "api.anthropic.com" or host.endswith(".anthropic.com"):
+        return PROVIDER_ANTHROPIC
+    return PROVIDER_OPENAI
+
+
 @dataclass
 class AIConfig:
-    """OpenAI 兼容接口配置。"""
+    """AI 接口配置（支持 OpenAI 兼容协议与 Anthropic 原生 Messages API）。"""
 
     enabled: bool = False
+    provider: str = PROVIDER_OPENAI
     base_url: str = DEFAULT_BASE_URL
     api_key: str = field(default="", repr=False)
     model: str = DEFAULT_MODEL
@@ -59,9 +86,12 @@ class AIConfig:
     batch_size: int = DEFAULT_BATCH_SIZE
 
     def normalized(self) -> AIConfig:
+        base_url = str(self.base_url or "").strip()
+        provider = _infer_provider(self.provider, base_url)
         return AIConfig(
             enabled=bool(self.enabled),
-            base_url=str(self.base_url or "").strip(),
+            provider=provider,
+            base_url=base_url,
             api_key=str(self.api_key or "").strip(),
             model=str(self.model or "").strip(),
             timeout=_clamp_float(self.timeout, DEFAULT_TIMEOUT, 5.0, 180.0),
@@ -72,6 +102,7 @@ class AIConfig:
         clean = self.normalized()
         return {
             "enabled": clean.enabled,
+            "provider": clean.provider,
             "base_url": clean.base_url,
             "api_key": clean.api_key,
             "model": clean.model,
@@ -101,6 +132,25 @@ def chat_completions_url(base_url: str) -> str:
     return f"{url}/chat/completions"
 
 
+def anthropic_messages_url(base_url: str) -> str:
+    url = base_url.strip().rstrip("/")
+    if not url:
+        return ""
+    lower = url.lower()
+    if lower.endswith("/messages"):
+        return url
+    if lower.endswith("/v1"):
+        return f"{url}/messages"
+    return f"{url}/v1/messages"
+
+
+def endpoint_url(config: AIConfig) -> str:
+    clean = config.normalized()
+    if clean.provider == PROVIDER_ANTHROPIC:
+        return anthropic_messages_url(clean.base_url)
+    return chat_completions_url(clean.base_url)
+
+
 def is_configured(config: AIConfig, *, require_enabled: bool = True) -> bool:
     clean = config.normalized()
     if require_enabled and not clean.enabled:
@@ -110,7 +160,7 @@ def is_configured(config: AIConfig, *, require_enabled: bool = True) -> bool:
     parsed = urlparse(clean.base_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
-    if not clean.api_key and not is_local_url(clean.base_url):
+    if not clean.api_key and (clean.provider == PROVIDER_ANTHROPIC or not is_local_url(clean.base_url)):
         return False
     return True
 
@@ -125,9 +175,12 @@ def load_ai_config(path: Path | str | None = None) -> AIConfig:
         return AIConfig()
     if not isinstance(raw, dict):
         return AIConfig()
+    base_url = str(raw.get("base_url", DEFAULT_BASE_URL))
+    provider = _infer_provider(raw.get("provider"), base_url)
     return AIConfig(
         enabled=bool(raw.get("enabled", False)),
-        base_url=str(raw.get("base_url", DEFAULT_BASE_URL)),
+        provider=provider,
+        base_url=base_url,
         api_key=str(raw.get("api_key", "")),
         model=str(raw.get("model", DEFAULT_MODEL)),
         timeout=_clamp_float(raw.get("timeout", DEFAULT_TIMEOUT), DEFAULT_TIMEOUT, 5.0, 180.0),

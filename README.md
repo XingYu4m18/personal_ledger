@@ -2,7 +2,7 @@
 
 Windows 桌面记账工具，支持导入微信和支付宝账单、识别重复交易与退款，并按分类和月份查看收支。账本保存在本地 SQLite 数据库中。
 
-可选内置 OpenAI 兼容 AI 助手（支持 OpenAI、Gemini 兼容端点、DeepSeek 及本地 Ollama），默认关闭，仅在用户主动点击时辅助归类规则未匹配项或生成脱敏月度消费分析报告，不替代本地规则引擎。配置保存在本地 `data/ai_config.json`，与规则文件分离且不会提交到 Git。
+可选内置多协议 AI 助手（原生支持 Claude / Anthropic Messages API，以及 OpenAI、DeepSeek、Gemini、OpenRouter、通义千问和本地 Ollama 等 OpenAI 兼容端点），默认关闭，仅在用户主动点击时辅助归类规则未匹配项或生成脱敏月度消费分析报告，不替代本地规则引擎。配置保存在本地 `data/ai_config.json`，与规则文件分离且不会提交到 Git。
 
 ## 运行
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -27,14 +27,19 @@ from PySide6.QtWidgets import (
 
 from ..ai import (
     AI_PRESETS,
+    PROVIDER_ANTHROPIC,
+    PROVIDER_LABELS,
     AIClient,
     AIConfig,
     AIError,
     default_ai_config_path,
+    is_local_url,
     load_ai_config,
     save_ai_config,
 )
 from .theme import COLOR_GREEN, COLOR_RED, COLOR_TEXT_DIM
+
+_ACTIVE_WORKERS: set[AIWorker] = set()
 
 
 class AIWorker(QThread):
@@ -43,28 +48,53 @@ class AIWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, task: Callable[[], object], parent=None):
-        super().__init__(parent)
+    def __init__(self, task: Callable[[], object]):
+        super().__init__(None)
         self._task = task
+        self._detached = False
+        _ACTIVE_WORKERS.add(self)
+        self.finished.connect(self._cleanup)
+
+    def _cleanup(self) -> None:
+        _ACTIVE_WORKERS.discard(self)
+        self.deleteLater()
+
+    def detach(self) -> None:
+        self._detached = True
 
     def run(self) -> None:
         try:
             result = self._task()
         except AIError as err:
-            self.failed.emit(str(err))
+            if not self._detached:
+                self.failed.emit(str(err))
         except Exception as err:  # noqa: BLE001
-            self.failed.emit(f"AI 请求异常：{err}")
+            if not self._detached:
+                self.failed.emit(f"AI 请求异常：{err}")
         else:
-            self.succeeded.emit(result)
+            if not self._detached:
+                self.succeeded.emit(result)
+
+
+def detach_worker(worker: AIWorker | None, wait_ms: int = 200) -> None:
+    """窗口关闭时安全标记忽略回调并短时间等待，避免销毁运行中的 QThread 崩溃。"""
+    if worker is None:
+        return
+    worker.detach()
+    try:
+        if worker.isRunning():
+            worker.wait(wait_ms)
+    except RuntimeError:
+        pass
 
 
 class AISettingsDialog(QDialog):
-    """OpenAI 兼容 AI 助手配置与连接测试对话框。"""
+    """多协议 AI 助手配置与连接测试对话框（OpenAI 兼容 + Anthropic 原生）。"""
 
     def __init__(self, config_path: Path | str | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("AI 助手设置（可选）")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
         self.config_path = Path(config_path) if config_path is not None else default_ai_config_path()
         self._config = load_ai_config(self.config_path)
         self._worker: AIWorker | None = None
@@ -76,7 +106,7 @@ class AISettingsDialog(QDialog):
         root.setSpacing(12)
 
         intro = QLabel(
-            "配置任意 OpenAI 兼容接口（OpenAI、Gemini 兼容端点、DeepSeek 或本地 Ollama）。\n"
+            "直接支持 Claude (Anthropic 原生)、OpenAI、DeepSeek、Gemini、OpenRouter、通义千问及本地 Ollama。\n"
             "仅在点击「AI 归类未匹配项」或「生成本月分析」时调用，不会替代本地规则引擎。"
         )
         intro.setObjectName("hint")
@@ -90,19 +120,25 @@ class AISettingsDialog(QDialog):
         form.addRow("", self.enabled_check)
 
         self.preset_combo = QComboBox()
-        for label, base_url, model in AI_PRESETS:
-            self.preset_combo.addItem(label, (base_url, model))
+        for label, provider, base_url, model in AI_PRESETS:
+            self.preset_combo.addItem(label, (provider, base_url, model))
         self.preset_combo.currentIndexChanged.connect(self._apply_preset)
         form.addRow("快捷预设", self.preset_combo)
 
+        self.provider_combo = QComboBox()
+        for label, value in PROVIDER_LABELS:
+            self.provider_combo.addItem(label, value)
+        self.provider_combo.currentIndexChanged.connect(self._update_placeholders)
+        form.addRow("接口协议", self.provider_combo)
+
         self.base_url_edit = QLineEdit()
-        self.base_url_edit.setPlaceholderText("例如：https://api.openai.com/v1 或 http://localhost:11434/v1")
+        self.base_url_edit.setPlaceholderText("例如：https://api.anthropic.com 或 https://api.openai.com/v1")
+        self.base_url_edit.textChanged.connect(self._update_placeholders)
         form.addRow("Base URL", self.base_url_edit)
 
         key_row = QHBoxLayout()
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.Password)
-        self.api_key_edit.setPlaceholderText("本地 Ollama 可留空；仅保存在本地 data/ai_config.json")
         self.toggle_key_btn = QPushButton("显示")
         self.toggle_key_btn.setCheckable(True)
         self.toggle_key_btn.toggled.connect(
@@ -116,7 +152,7 @@ class AISettingsDialog(QDialog):
         form.addRow("API Key", key_row)
 
         self.model_edit = QLineEdit()
-        self.model_edit.setPlaceholderText("例如：gpt-4o-mini / gemini-2.0-flash / deepseek-chat / qwen2.5:7b")
+        self.model_edit.setPlaceholderText("可按服务商填写任意模型名，如 claude-sonnet-4-5 / gpt-4o-mini / deepseek-chat")
         form.addRow("Model", self.model_edit)
 
         self.timeout_spin = QDoubleSpinBox()
@@ -157,8 +193,22 @@ class AISettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+    def _update_placeholders(self) -> None:
+        provider = self.provider_combo.currentData()
+        base_url = self.base_url_edit.text().strip()
+        if provider == PROVIDER_ANTHROPIC:
+            self.api_key_edit.setPlaceholderText("sk-ant-...（仅保存在本地 data/ai_config.json）")
+        elif is_local_url(base_url):
+            self.api_key_edit.setPlaceholderText("本地 Ollama 可留空")
+        else:
+            self.api_key_edit.setPlaceholderText("sk-...（仅保存在本地 data/ai_config.json）")
+
     def _load_into_form(self, cfg: AIConfig) -> None:
         self.enabled_check.setChecked(cfg.enabled)
+        p_idx = max(0, self.provider_combo.findData(cfg.provider))
+        self.provider_combo.blockSignals(True)
+        self.provider_combo.setCurrentIndex(p_idx)
+        self.provider_combo.blockSignals(False)
         self.base_url_edit.setText(cfg.base_url)
         self.api_key_edit.setText(cfg.api_key)
         self.model_edit.setText(cfg.model)
@@ -167,27 +217,33 @@ class AISettingsDialog(QDialog):
 
         matched_idx = len(AI_PRESETS) - 1
         norm_url = cfg.base_url.rstrip("/")
-        for idx, (_, preset_url, _) in enumerate(AI_PRESETS):
-            if preset_url and preset_url.rstrip("/") == norm_url:
+        for idx, (_, preset_provider, preset_url, _) in enumerate(AI_PRESETS):
+            if preset_url and preset_url.rstrip("/") == norm_url and preset_provider == cfg.provider:
                 matched_idx = idx
                 break
         self.preset_combo.blockSignals(True)
         self.preset_combo.setCurrentIndex(matched_idx)
         self.preset_combo.blockSignals(False)
+        self._update_placeholders()
 
     def _apply_preset(self, index: int) -> None:
         data = self.preset_combo.itemData(index)
         if not data:
             return
-        base_url, model = data
+        provider, base_url, model = data
+        p_idx = self.provider_combo.findData(provider)
+        if p_idx >= 0:
+            self.provider_combo.setCurrentIndex(p_idx)
         if base_url:
             self.base_url_edit.setText(base_url)
         if model:
             self.model_edit.setText(model)
+        self._update_placeholders()
 
     def current_config(self) -> AIConfig:
         return AIConfig(
             enabled=self.enabled_check.isChecked(),
+            provider=str(self.provider_combo.currentData() or "openai"),
             base_url=self.base_url_edit.text(),
             api_key=self.api_key_edit.text(),
             model=self.model_edit.text(),
@@ -206,7 +262,7 @@ class AISettingsDialog(QDialog):
         self.test_btn.setEnabled(False)
         self._set_status("正在测试连接…", COLOR_TEXT_DIM)
         client = AIClient(cfg)
-        worker = AIWorker(client.test_connection, self)
+        worker = AIWorker(client.test_connection)
         worker.succeeded.connect(self._on_test_ok)
         worker.failed.connect(self._on_test_err)
         worker.finished.connect(self._on_test_done)
@@ -220,6 +276,7 @@ class AISettingsDialog(QDialog):
         self._set_status(err, COLOR_RED)
 
     def _on_test_done(self) -> None:
+        self._worker = None
         self.test_btn.setEnabled(True)
 
     def _save(self) -> None:
@@ -232,10 +289,10 @@ class AISettingsDialog(QDialog):
         self._config = cfg
         self.accept()
 
-    def closeEvent(self, event) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(200)
-        super().closeEvent(event)
+    def done(self, result: int) -> None:
+        detach_worker(self._worker)
+        self._worker = None
+        super().done(result)
 
 
 class AIAnalysisDialog(QDialog):
