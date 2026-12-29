@@ -82,8 +82,10 @@ class AlipayParser(BaseParser):
             status = self._cell(row, col_index, "status").strip()
             if direction not in (DIRECTION_INCOME, DIRECTION_EXPENSE, DIRECTION_NEUTRAL):
                 direction = DIRECTION_EXPENSE if amount >= 0 else DIRECTION_INCOME
-            # 预处理：状态为“交易关闭/撤销/取消/失败”的支出不计入实际支出
+            # 预处理：撤销/取消/失败的支出与关闭/撤销/取消/失败的收入不计入收支（保留支出的“交易关闭”供跨月退款关联）
             if direction == DIRECTION_EXPENSE and any(k in status for k in ("撤销", "取消", "失败")):
+                direction = DIRECTION_NEUTRAL
+            elif direction == DIRECTION_INCOME and any(k in status for k in ("关闭", "撤销", "取消", "失败")):
                 direction = DIRECTION_NEUTRAL
 
             txn = Transaction(

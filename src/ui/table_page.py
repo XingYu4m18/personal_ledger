@@ -274,27 +274,33 @@ class TransactionModel(QAbstractTableModel):
                 return f"{val:.2f}"
             if key == "time" and t.time:
                 return t.time.strftime("%Y-%m-%d %H:%M:%S")
-            if key == "direction" and t.own_card:
+            if key == "direction":
                 return t.accounting_direction
             if key == "category":
                 return t.category_display
             return val
 
+        acct_dir = t.accounting_direction
         if role == Qt.ForegroundRole:
-            if key == "amount" and t.direction == "收入":
-                return QColor(COLOR_GREEN)
-            if key == "category":
-                if t.direction == "收入":
+            if key == "amount":
+                if acct_dir == "收入":
                     return QColor(COLOR_GREEN)
+                if acct_dir == "不计收支":
+                    return QColor(COLOR_TEXT_DIM)
+            if key == "category":
+                if t.own_card:
+                    return QColor(COLOR_ACCENT)
+                if acct_dir == "收入":
+                    return QColor(COLOR_GREEN)
+                if acct_dir == "不计收支":
+                    return QColor(COLOR_TEXT_DIM)
                 if t.category_display == UNCATEGORIZED:
                     return QColor(COLOR_RED)
-                if t.direction == "不计收支":
-                    return QColor(COLOR_TEXT_DIM)
                 return QColor(COLOR_ACCENT)
             if key == "direction":
-                if t.direction == "收入":
+                if acct_dir == "收入":
                     return QColor(COLOR_GREEN)
-                if t.direction == "不计收支":
+                if acct_dir == "不计收支":
                     return QColor(COLOR_TEXT_DIM)
             return None
 
@@ -480,7 +486,6 @@ class TablePage(QWidget):
         layout.setSpacing(14)
 
         title = QLabel("账单明细")
-        title.setObjectName("cardTitle")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
 
@@ -562,9 +567,14 @@ class TablePage(QWidget):
 
     # ---- 刷新 ----
     def refresh(self, all_txns: List[Transaction]) -> None:
+        vbar = self.table.verticalScrollBar()
+        hbar = self.table.horizontalScrollBar()
+        v_pos, h_pos = vbar.value(), hbar.value()
         self._reload_categories()
         self.model.set_data(all_txns)
         self._update_count()
+        vbar.setValue(min(v_pos, vbar.maximum()))
+        hbar.setValue(min(h_pos, hbar.maximum()))
 
     def _reload_categories(self) -> None:
         cats = []
@@ -679,6 +689,9 @@ class TablePage(QWidget):
             self.category_combo.setCurrentIndex(idx)
         self._apply_filter()
 
+    def set_external_search(self, text: str) -> None:
+        self.search_edit.setText(text)
+
     def clear_filters(self) -> None:
         self.search_edit.clear()
         self.category_combo.setCurrentIndex(0)
@@ -689,6 +702,7 @@ class TablePage(QWidget):
         self._amount_max = None
         self._platform = ""
         self._apply_filter()
+        self.table.scrollToTop()
 
     # ---- 上下文菜单 ----
     def _selected(self) -> List[Transaction]:

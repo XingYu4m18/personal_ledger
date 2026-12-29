@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .icons import icon
 
-import math
 from calendar import monthrange
 from datetime import date
 from PySide6.QtWidgets import QGridLayout, QScrollArea, QProgressBar, QSizePolicy
@@ -65,7 +64,6 @@ class StatsPage(QWidget):
         self.main = None
         self._txns = []
         self.breakdown_period = None
-        self._trend_info = self._trend_annot = None
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 20)
         root.setSpacing(18)
@@ -155,6 +153,7 @@ class StatsPage(QWidget):
             else:
                 column.addWidget(table)
                 self.merchant_table = table
+                table.cellClicked.connect(self._merchant_clicked)
         self._columns = None
         self._arrange()
         layout.addStretch()
@@ -176,24 +175,37 @@ class StatsPage(QWidget):
         for i, panel in enumerate(self.panels):
             self.tables.addWidget(panel, 0 if cols == 5 else i, i if cols == 5 else 0)
 
-    def _goto_table(self, direction, category=None, month=None):
+    def _goto_table(self, direction, category=None, month=None, merchant=None):
         table = self.main.table_page
         table.clear_filters()
-        table.set_period(None, "全部时间")
+        period = None
+        label = "全部时间"
         if month:
             if isinstance(month, tuple):
                 first, last = month
             else:
                 year, number = map(int, month.split("-"))
                 first, last = date(year, number, 1), date(year, number, monthrange(year, number)[1])
-            table.set_period((first, last), f"{first} 至 {last}")
+            period = (first, last)
+            label = f"{first} 至 {last}"
+        self.main.period = period
+        table.set_period(period, label)
         table.set_external_direction(direction)
         if category:
             table.set_external_category(category)
+        if merchant:
+            table.set_external_search(merchant)
         self.main.nav.setCurrentRow(1)
 
     def _category_clicked(self, row, column):
         self._goto_table("支出", self.categories.item(row, 0).text(), self.breakdown_period)
+
+    def _merchant_clicked(self, row, column):
+        item = self.merchant_table.item(row, 0)
+        if not item:
+            return
+        name = item.text()
+        self._goto_table("支出", month=self.breakdown_period, merchant="" if name == "(无商家)" else name)
 
     def refresh(self, txns):
         self._txns = list(txns)

@@ -16,9 +16,6 @@ COLOR_ACCENT = "#235e9a"      # 主色 蓝
 COLOR_ACCENT_DARK = "#285d99"
 COLOR_GREEN = "#15715e"
 COLOR_RED = "#a94734"
-COLOR_YELLOW = "#f9e2af"
-COLOR_ORANGE = "#fab387"
-COLOR_PURPLE = "#cba6f7"
 
 QSS = f"""
 * {{
@@ -48,9 +45,9 @@ QFrame#sidebar {{
     border: none;
 }}
 QLabel#appTitle {{
-    font-size: 17px;
+    font-size: 19px;
     font-weight: 700;
-    color: {COLOR_TEXT};
+    color: #163d58;
 }}
 QLabel#appSubtitle {{
     font-size: 11px;
@@ -128,6 +125,12 @@ QPushButton:disabled {{
 }}
 QPushButton#calendarDay {{
     padding: 2px 4px;
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+}}
+QPushButton#calendarDay:hover {{
+    background: #dcebf7;
 }}
 QPushButton#primary {{
     background-color: {COLOR_ACCENT_DARK};
@@ -183,9 +186,8 @@ QCheckBox {{
 QTableView {{
     outline: 0;
     background-color: {COLOR_CARD};
-    border: 1px solid {COLOR_BORDER};
-    border-radius: 0;
     border: none;
+    border-radius: 0;
     gridline-color: {COLOR_BORDER};
     alternate-background-color: {COLOR_CARD2};
     selection-background-color: #d8eafa;
@@ -277,8 +279,8 @@ QToolTip {{
 
 /* ---------- 拖拽区 ---------- */
 QFrame#dropzone {{
-    background-color: {COLOR_CARD};
-    border: 2px dashed {COLOR_BORDER};
+    background-color: #eff7fb;
+    border: 2px dashed #9fbdd3;
     border-radius: 14px;
 }}
 QFrame#dropzone[dragActive="true"] {{
@@ -291,6 +293,7 @@ QLabel#dropzoneText {{
 }}
 QLabel#dropzoneIcon {{
     font-size: 40px;
+    color: #285d99;
 }}
 
 /* ---------- 标签/分组 ---------- */
@@ -327,9 +330,6 @@ QTabBar::tab:selected {{
 QLabel#brandMark {{background: #285d79; border-radius: 8px;}}
 QLabel#pageTitle {{font-size: 26px; font-weight: 700;}}
 QLabel#sectionTitle {{font-size: 16px; font-weight: 600;}}
-QLabel#appTitle {{color: #163d58; font-size: 19px;}}
-QPushButton#calendarDay {{background: transparent; border: none; border-radius: 9px;}}
-QPushButton#calendarDay:hover {{background: #dcebf7;}}
 QProgressBar {{background: #ebf1f5; color: #173950; text-align:center; border: none; border-radius: 4px;}}
 QProgressBar::chunk {{background: #9ac6e2; border-radius: 4px;}}
 QScrollArea {{border: none;}}
@@ -343,8 +343,6 @@ QFrame#statTile {{
 QFrame#statTile[tone="expense"] {{background: #fff0e9; border-color: #efd6c9;}}
 QFrame#statTile[tone="income"] {{background: #e6f5ec; border-color: #cde5d6;}}
 QFrame#statTile[tone="pending"] {{background: #f3eefb; border-color: #ded3ed;}}
-QFrame#dropzone {{background: #eff7fb; border-color: #9fbdd3;}}
-QLabel#dropzoneIcon {{color: #285d99;}}
 QFrame#statTile:hover {{
     border-color: {COLOR_ACCENT};
     background-color: #e4eff9;
@@ -376,16 +374,5 @@ def light_palette() -> QPalette:
     p.setColor(QPalette.Disabled, QPalette.WindowText, QColor("#6c7086"))
     p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#6c7086"))
     return p
-
-
-# 分类专用配色（循环使用）
-CATEGORY_COLORS = [
-    "#235e9a", "#15715e", "#f9e2af", "#fab387", "#a94734",
-    "#cba6f7", "#94e2d5", "#f5c2e7", "#89dceb", "#e0e0e0",
-]
-
-
-def color_for(index: int) -> str:
-    return CATEGORY_COLORS[index % len(CATEGORY_COLORS)]
 
 

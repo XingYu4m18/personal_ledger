@@ -263,12 +263,13 @@ class MainWindow(QMainWindow):
 
     # ---- 导出 ----
     def _export(self) -> None:
+        period_label = "全部时间" if not self.period else f"{self.period[0]} 至 {self.period[1]}"
         rows = in_period(self.transactions, self.period)
         if not rows:
-            QMessageBox.information(self, "提示", "当前时间范围内没有可导出的数据。")
+            QMessageBox.information(self, "提示", f"时间范围「{period_label}」内没有可导出的数据。")
             return
         path, selected_filter = QFileDialog.getSaveFileName(
-            self, "导出分析结果", "账单分析结果.xlsx",
+            self, f"导出分析结果（{period_label}）", "账单分析结果.xlsx",
             "Excel 工作簿 (*.xlsx);;CSV 文件 (*.csv)"
         )
         if not path:

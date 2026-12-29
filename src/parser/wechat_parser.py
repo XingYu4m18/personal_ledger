@@ -44,8 +44,11 @@ class WechatParser(BaseParser):
 
     def parse(self, path: str) -> ParseResult:
         wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        ws = wb.active
-        rows = list(ws.iter_rows(values_only=True))
+        try:
+            ws = wb.active
+            rows = list(ws.iter_rows(values_only=True))
+        finally:
+            wb.close()
 
         header_idx = self._locate_header(rows)
         if header_idx is None:
@@ -76,8 +79,14 @@ class WechatParser(BaseParser):
                     direction = DIRECTION_EXPENSE
                 else:
                     direction = DIRECTION_EXPENSE
-            # 预处理：已关闭/撤销/取消的交易不计入实际支出
+            # 预处理：已关闭/撤销/取消的支出与非退款类关闭/过期收入不计入实际收支
             if direction == DIRECTION_EXPENSE and any(k in status for k in ("关闭", "撤销", "取消", "失败", "已过期")):
+                direction = DIRECTION_NEUTRAL
+            elif (
+                direction == DIRECTION_INCOME
+                and "退" not in status
+                and any(k in status for k in ("关闭", "撤销", "取消", "失败", "已过期"))
+            ):
                 direction = DIRECTION_NEUTRAL
 
             txn = Transaction(

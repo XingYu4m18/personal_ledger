@@ -72,15 +72,37 @@ class Transaction:
                     or (self.direction != DIRECTION_EXPENSE and "退款" in self.status))
 
     @property
+    def _is_closed_income(self) -> bool:
+        return (
+            self.direction == DIRECTION_INCOME
+            and not self.is_refund_record
+            and any(k in self.status for k in ("关闭", "撤销", "取消", "失败", "已过期"))
+        )
+
+    @property
     def accounting_direction(self):
-        if self.own_card or self.is_refund_record or (self.direction == DIRECTION_EXPENSE and
-                                     (self.refund_note.startswith("已关联退款") or "全额退款" in self.status) and not self.net_amount):
+        if (
+            self.own_card
+            or self.is_refund_record
+            or self._is_closed_income
+            or (
+                self.direction == DIRECTION_EXPENSE
+                and (self.refund_note.startswith("已关联退款") or "全额退款" in self.status)
+                and not self.net_amount
+            )
+        ):
             return DIRECTION_NEUTRAL
         return self.direction
 
     @property
     def net_amount(self):
-        if self.own_card or self.is_refund_record or self.direction == DIRECTION_NEUTRAL or self.status in ("全额退款", "已全额退款", "全额退款成功"):
+        if (
+            self.own_card
+            or self.is_refund_record
+            or self._is_closed_income
+            or self.direction == DIRECTION_NEUTRAL
+            or self.status in ("全额退款", "已全额退款", "全额退款成功")
+        ):
             return 0.
         return (round(self.amount * 100) - self.refunded_cents) / 100
 
@@ -107,6 +129,8 @@ class Transaction:
     def category_display(self) -> str:
         if self.own_card:
             return "本人账户划转"
+        if self.accounting_direction == DIRECTION_NEUTRAL and self.direction != DIRECTION_EXPENSE:
+            return "不计收支"
         if self.direction == DIRECTION_INCOME:
             return "收入"
         if self.direction == DIRECTION_NEUTRAL:

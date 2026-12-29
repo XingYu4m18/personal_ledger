@@ -1,15 +1,18 @@
-"""本地 SQLite 账本。每次操作在同一个事务中保存流水和规则。"""
+"""本地 SQLite 账本。每次操作在同一个事务中保存流水和规则，并保留滚动备份。"""
 import json
-from .portable import program_directory
+import os
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 
 from .models import Transaction, unique_key
+from .portable import program_directory
 
 COLUMNS = tuple(field.name for field in fields(Transaction) if field.init)
+MAX_BACKUPS = 5
 
 
 def default_path():
@@ -18,10 +21,11 @@ def default_path():
 
 class LedgerDatabase:
     def __init__(self, path):
-        self.path = Path(path)
+        self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.previous = {}
         self.revision = 0
+        self._backed_up = False
         schema = ", ".join(f"{col} {'REAL' if col == 'amount' else 'TEXT'}" for col in COLUMNS)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(f"CREATE TABLE IF NOT EXISTS transactions (entry_key TEXT PRIMARY KEY, {schema})")
@@ -52,12 +56,37 @@ class LedgerDatabase:
         reconcile(transactions)
         return transactions, (json.loads(settings[1]), settings[2]) if settings else None
 
+    def _backup_before_save(self, current_count: int) -> None:
+        """首次保存或发生记录删减前，使用 SQLite 在线备份保留近期历史副本。"""
+        if not self.previous or not self.path.is_file() or self.path.stat().st_size == 0:
+            return
+        deleting = current_count < len(self.previous)
+        if self._backed_up and not deleting:
+            return
+        backup_dir = self.path.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        target = backup_dir / f"{self.path.stem}-{stamp}.sqlite3"
+        fd, temp = tempfile.mkstemp(dir=backup_dir, suffix=".tmp")
+        os.close(fd)
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as src, closing(sqlite3.connect(temp)) as dst:
+                src.backup(dst)
+            os.replace(temp, target)
+            self._backed_up = True
+            history = sorted(backup_dir.glob(f"{self.path.stem}-*.sqlite3"))
+            for stale in history[:-MAX_BACKUPS]:
+                stale.unlink(missing_ok=True)
+        finally:
+            Path(temp).unlink(missing_ok=True)
+
     def save(self, transactions, config, config_path):
         current = {}
         for row in transactions:
             values = tuple(getattr(row, col) for col in COLUMNS)
             values = tuple(v.isoformat() if isinstance(v, datetime) else v for v in values)
             current[unique_key(row)] = values
+        self._backup_before_save(len(current))
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("SELECT revision FROM settings WHERE id=1").fetchone()
