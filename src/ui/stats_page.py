@@ -20,8 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import Transaction
+from ..ai import AIClient, analyze_period, default_ai_config_path, is_configured, load_ai_config
+from .ai_dialog import AIAnalysisDialog, AIWorker
 from .theme import (
-    COLOR_CARD, COLOR_TEXT, COLOR_ACCENT, COLOR_RED, COLOR_GREEN,
+    COLOR_CARD, COLOR_TEXT, COLOR_ACCENT, COLOR_RED, COLOR_GREEN, COLOR_TEXT_DIM,
 )
 
 from .charts import Chart
@@ -64,6 +66,7 @@ class StatsPage(QWidget):
         self.main = None
         self._txns = []
         self.breakdown_period = None
+        self._ai_worker = None
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 20)
         root.setSpacing(18)
@@ -72,7 +75,16 @@ class StatsPage(QWidget):
         title.setObjectName("pageTitle")
         header.addWidget(title)
         header.addStretch()
+        self.btn_ai_analysis = QPushButton(icon("sparkles"), "生成本月分析")
+        self.btn_ai_analysis.setToolTip("仅发送脱敏聚合统计（分类占比、Top 商家、异常与疑似订阅、环比变化），不包含卡号或单号")
+        self.btn_ai_analysis.clicked.connect(self._run_ai_analysis)
+        header.addWidget(self.btn_ai_analysis)
         root.addLayout(header)
+        self.ai_status = QLabel("")
+        self.ai_status.setObjectName("hint")
+        self.ai_status.setWordWrap(True)
+        self.ai_status.hide()
+        root.addWidget(self.ai_status)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         root.addWidget(scroll)
@@ -277,3 +289,49 @@ class StatsPage(QWidget):
             self.merchant_table.setItem(i, 0, QTableWidgetItem(name))
             self.merchant_table.setItem(i, 1, QTableWidgetItem(str(num[name])))
             self.merchant_table.setItem(i, 2, QTableWidgetItem(f"{amount:.2f}"))
+
+    def _ai_config_path(self):
+        if self.main is not None and hasattr(self.main, "ai_config_path"):
+            return self.main.ai_config_path
+        return default_ai_config_path()
+
+    def _set_ai_status(self, text: str, color: str = COLOR_TEXT_DIM) -> None:
+        if not text:
+            self.ai_status.hide()
+            self.ai_status.setText("")
+            return
+        self.ai_status.setText(text)
+        self.ai_status.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.ai_status.show()
+
+    def _run_ai_analysis(self) -> None:
+        if self._ai_worker is not None and self._ai_worker.isRunning():
+            return
+        if not self._txns:
+            self._set_ai_status("暂无账单数据可供分析。", COLOR_TEXT_DIM)
+            return
+        cfg_path = self._ai_config_path()
+        cfg = load_ai_config(cfg_path)
+        if not is_configured(cfg):
+            self._set_ai_status("AI 助手尚未启用或配置不完整，请点击左侧「AI 设置」配置接口（不影响正常统计）。", COLOR_RED)
+            return
+        client = AIClient(cfg)
+        period = self.breakdown_period
+        txns = list(self._txns)
+        self.btn_ai_analysis.setEnabled(False)
+        self._set_ai_status("正在汇总脱敏统计并生成分析报告…", COLOR_TEXT_DIM)
+        worker = AIWorker(lambda: analyze_period(txns, client, period), self)
+        worker.succeeded.connect(self._on_ai_analysis_ok)
+        worker.failed.connect(self._on_ai_analysis_err)
+        worker.finished.connect(lambda: self.btn_ai_analysis.setEnabled(True))
+        self._ai_worker = worker
+        worker.start()
+
+    def _on_ai_analysis_ok(self, result: object) -> None:
+        report, payload = result  # type: ignore[misc]
+        self._set_ai_status("", COLOR_TEXT_DIM)
+        dialog = AIAnalysisDialog(report, payload, self)
+        dialog.exec()
+
+    def _on_ai_analysis_err(self, err: str) -> None:
+        self._set_ai_status(f"分析生成失败：{err}（不影响正常统计）", COLOR_RED)

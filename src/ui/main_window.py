@@ -50,6 +50,7 @@ class MainWindow(QMainWindow):
         self.initial_config_path = config_path
         self.database = LedgerDatabase(database_path or default_path())
         self.local_rules = self.database.path.with_name("custom_rules.json")
+        self.ai_config_path = self.database.path.with_name("ai_config.json")
         self._restore()
         self._write_local_rules()
 
@@ -145,6 +146,10 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._switch_page)
         side_layout.addWidget(self.nav, 1)
 
+        self.btn_ai_settings = QPushButton(icon("settings"), "AI 设置")
+        self.btn_ai_settings.clicked.connect(self._open_ai_settings)
+        side_layout.addWidget(self.btn_ai_settings)
+
         self.btn_export = QPushButton(icon("export"), "导出分析结果")
         self.btn_export.clicked.connect(self._export)
         side_layout.addWidget(self.btn_export)
@@ -191,7 +196,10 @@ class MainWindow(QMainWindow):
         from .import_preview import ImportPreview
         keys = set()
         rows, messages = import_bills(deepcopy(self.transactions), paths, batch_keys=keys)
-        preview = ImportPreview(rows, keys, deepcopy(self.engine.sync_config()), messages, self)
+        preview = ImportPreview(
+            rows, keys, deepcopy(self.engine.sync_config()), messages, self,
+            ai_config_path=self.ai_config_path,
+        )
         if preview.exec() != QDialog.Accepted:
             return None
         self.transactions = rows
@@ -260,6 +268,10 @@ class MainWindow(QMainWindow):
     def refresh_all(self) -> None:
         self._refresh_pages()
         self.rules_page.refresh()
+
+    def _open_ai_settings(self) -> None:
+        from .ai_dialog import AISettingsDialog
+        AISettingsDialog(self.ai_config_path, self).exec()
 
     # ---- 导出 ----
     def _export(self) -> None:

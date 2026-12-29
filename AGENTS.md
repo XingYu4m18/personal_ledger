@@ -53,7 +53,13 @@
 - **`src/rules/`**：
   - `schema.py` 定义规则结构与配置读写（新用户默认仅含基础分类名，规则与映射为空，个人关键词、银行卡及分类映射只写入用户数据）。
   - `engine.py` 实现分类兜底链：**手动指定 > 启用规则（按优先级降序） > 微信交易类型映射 > 支付宝平台分类映射**。
+- **`src/ai/`**（可选 AI 助手层，纯标准库 `urllib`，零额外依赖，不替代规则引擎）：
+  - `config.py`：`AIConfig`、`AI_PRESETS` 及 `data/ai_config.json` 独立读写（与 `custom_rules.json` 分离，避免导出规则泄露密钥）。
+  - `client.py`：OpenAI 兼容 Chat Completions 客户端（支持 OpenAI / Gemini 兼容 / DeepSeek / 本地 Ollama 免 Key、`response_format` 400 自动回退、错误脱敏与连接测试）。
+  - `classifier.py`：仅筛选未被本地规则/平台映射/手动分类命中的支出，分批请求并严格校验 JSON 建议；提供 `promote_suggestion_to_rule` 一键提升为持久化本地规则。
+  - `analyzer.py`：构建脱敏月度/区间聚合摘要（分类占比、Top 商家、异常大额/涨幅分类、疑似订阅与环比变化，剔除卡号/单号/账号），生成可读 Markdown 分析报告。
 - **`src/ui/`**：
+  - `ai_dialog.py`：`AIWorker` 后台请求线程、`AISettingsDialog`（预设/测试连接/显隐密钥）与 `AIAnalysisDialog`（Markdown 报告与可展开聚合摘要透明核对）。
   - `main_window.py`：主窗口、侧边导航与核心数据流（导入预览入账、重分类、删除、保存规则、导出）。
   - `import_page.py` / `import_preview.py`：拖拽/选择文件入队；`ImportPreview` 在独立流水与规则副本上实时核对分类并确认入账。
   - `table_page.py`：账单明细表（`TransactionModel`）、关键字/分类/方向/双月日期/高级正则与金额区间筛选、多选同步、批量归类与带确认删除、右键快捷建规与微信退款人工匹配。
@@ -133,3 +139,5 @@ uv pip install --python .venv312\Scripts\python.exe pyinstaller
 
 > 每次新增需求或修复问题后，请按以下格式在此追加记录：
 > - **YYYY-MM-DD · 需求/问题摘要**：说明背景与目标 → 改动文件列表 → 验证结果。
+
+- **2026-12-29 · 新增可选 OpenAI 兼容 AI 助手层**：在不替代确定性 `rules/engine.py` 的前提下，新增纯标准库 `src/ai/`（配置持久化到独立 `data/ai_config.json`、OpenAI 兼容 HTTP 客户端、仅对规则未匹配支出分批归类与一键提升为本地规则、脱敏月度聚合消费分析报告），并集成至导入预览弹窗、统计分析页与主窗口设置入口 → `src/ai/*`、`src/ui/ai_dialog.py`、`src/ui/import_preview.py`、`src/ui/stats_page.py`、`src/ui/main_window.py`、`src/ui/icons.py`、`tests/test_ai.py`、`.gitignore`、`README.md` → `tests/test_ledger.py` 与 `tests/test_ai.py` 全部通过，`build.ps1` 构建成功。
